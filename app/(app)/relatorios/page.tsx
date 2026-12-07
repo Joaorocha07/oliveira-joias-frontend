@@ -17,7 +17,8 @@ import { usePagination } from '@/hooks/use-pagination'
 import { SearchableSelect, type SelectOption } from '@/components/forms/searchable-select'
 import { formatMoney, formatDate, FORMA_PAGAMENTO_LABEL, PRODUTO_CATEGORIA_LABEL, SERVICO_STATUS_LABEL, today, calcularLucroVenda, calcularSaldoCrediario } from '@/utils'
 import { TabelaLucroVendas, type LinhaLucroVenda } from '@/components/relatorios/tabela-lucro-vendas'
-import { Search, ChevronUp, ChevronDown } from 'lucide-react'
+import { Search, ChevronUp, ChevronDown, Settings2 } from 'lucide-react'
+import { ModalGerenciarOrigens } from '@/components/modals/modal-gerenciar-origens'
 import type { EstoqueMovimentoTipo, ProdutoCategoria, VwEstoqueAtual, ServicoStatus, ContaPagar } from '@/types'
 import { listarContasPagar } from '@/services/contas-pagar'
 import { ordenarPorRelevancia, filtrarBusca } from '@/utils/search'
@@ -231,6 +232,7 @@ function ReportBlock({ children }: { children: ReactNode }) {
 
 export default function RelatoriosPage() {
   const { profile } = useAuth()
+  const [origensModalOpen, setOrigensModalOpen] = useState(false)
   const escopoVendedor = profile?.role === 'vendedor' ? profile.id : undefined
   const visibleSections = escopoVendedor
     ? REPORT_SECTIONS.filter((s) => VENDEDOR_SECTIONS.includes(s.key))
@@ -2029,7 +2031,14 @@ export default function RelatoriosPage() {
 
           {activeSection === 'leads' && (
             <ReportBlock>
-              <SectionTitle title="Análise de Leads" subtitle="Origem dos clientes registrada em vendas e serviços do período" />
+              <div className="flex items-end justify-between gap-3 flex-wrap">
+                <SectionTitle title="Análise de Leads" subtitle="Origem dos clientes registrada em vendas e serviços do período" />
+                {profile?.role === 'admin' && (
+                  <Button variant="secondary" size="sm" leftIcon={<Settings2 size={13} />} onClick={() => setOrigensModalOpen(true)}>
+                    Gerenciar origens
+                  </Button>
+                )}
+              </div>
 
               {analiseLeads.total === 0 ? (
                 <Card>
@@ -2470,6 +2479,12 @@ export default function RelatoriosPage() {
           )}
         </>
       )}
+
+      <ModalGerenciarOrigens
+        open={origensModalOpen}
+        onClose={() => setOrigensModalOpen(false)}
+        onAlterado={() => void loadRelatorios()}
+      />
     </div>
   )
 }

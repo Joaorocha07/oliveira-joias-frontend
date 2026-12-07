@@ -6,10 +6,13 @@ import { useAlert } from '@/hooks/use-alert'
 import { supabase } from '@/lib/supabase'
 import {
   PageHeader, Card, Button, SearchInput, Spinner, EmptyState,
-  Modal, Input, Textarea, Select, ConfirmDialog, ActionMenu, Pagination, Badge,
+  Modal, Input, Textarea, ConfirmDialog, ActionMenu, Pagination, Badge,
 } from '@/components/ui'
 import { cn } from '@/lib/cn'
 import { LeadsDashboard, type OrigemResumo } from '@/components/leads/leads-dashboard'
+import { OrigemSelect } from '@/components/forms/origem-select'
+import { ModalGerenciarOrigens } from '@/components/modals/modal-gerenciar-origens'
+import { listarOrigens } from '@/services/origens'
 import { usePagination } from '@/hooks/use-pagination'
 import { formatPhone } from '@/utils'
 import type { Cliente, ClienteInsert, OrigemCliente } from '@/types'
@@ -67,12 +70,13 @@ async function buscarTodos<T>(
 }
 
 export default function ClientesPage() {
-  const { user } = useAuth()
+  const { user, profile } = useAuth()
   const alert = useAlert()
+  const [origensModalOpen, setOrigensModalOpen] = useState(false)
   const [clientes, setClientes] = useState<LeadRow[]>([])
   const [compradores, setCompradores] = useState<Set<string>>(new Set())
   const [contasSite, setContasSite] = useState<Map<string, ContaSite>>(new Map())
-  const [origens, setOrigens] = useState<Pick<OrigemCliente, 'id' | 'nome'>[]>([])
+  const [origens, setOrigens] = useState<OrigemCliente[]>([])
   const [filtro, setFiltro] = useState<Filtro>('todos')
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
@@ -107,7 +111,7 @@ export default function ClientesPage() {
           .not('status', 'in', '(cancelado,orcamento)')
           .range(from, to),
       ),
-      supabase.from('origens_cliente').select('id, nome').eq('ativo', true).order('nome'),
+      listarOrigens({ incluirInativas: true }),
       listarContasSite(),
     ])
 
@@ -117,7 +121,7 @@ export default function ClientesPage() {
       setClientes(clientesRes.data)
     }
     if (!vendasRes.error) setCompradores(new Set(vendasRes.data.map((v) => v.cliente_id)))
-    setOrigens(origensRes.data ?? [])
+    setOrigens(origensRes.data)
     setContasSite(new Map(contas.map((c) => [c.cliente_id, c])))
     setLoading(false)
   }
@@ -329,6 +333,7 @@ export default function ClientesPage() {
           leads={contagens.leads}
           compradores={contagens.compraram}
           origens={origensResumo}
+          onGerenciarOrigens={profile?.role === 'admin' ? () => setOrigensModalOpen(true) : undefined}
         />
       )}
 
@@ -542,17 +547,14 @@ export default function ClientesPage() {
             onChange={(e) => setField('nome', e.target.value)}
             className="sm:col-span-2"
           />
-          <Select
+          <OrigemSelect
             label="Origem"
-            placeholder="Não informado"
-            value={form.origem_id ?? ''}
-            onChange={(e) => setField('origem_id', e.target.value || null)}
-            wrapperClassName="sm:col-span-2"
-          >
-            {origens.map((o) => (
-              <option key={o.id} value={o.id}>{o.nome}</option>
-            ))}
-          </Select>
+            value={form.origem_id}
+            onChange={(id) => setField('origem_id', id)}
+            origens={origens}
+            onOrigemCriada={(origem) => setOrigens((prev) => [...prev, origem].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')))}
+            className="sm:col-span-2"
+          />
           <Input
             label="CPF"
             value={form.cpf ?? ''}
@@ -695,6 +697,12 @@ export default function ClientesPage() {
           </div>
         </div>
       </Modal>
+
+      <ModalGerenciarOrigens
+        open={origensModalOpen}
+        onClose={() => setOrigensModalOpen(false)}
+        onAlterado={() => void loadClientes()}
+      />
     </div>
   )
 }

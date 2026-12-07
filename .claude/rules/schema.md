@@ -186,6 +186,13 @@ id, nome, ativo, created_at
 > Catálogo de origens (Instagram, Google, Anúncio, Indicação, Outro, Vitrine, Facebook, WhatsApp).
 > Referenciado por `origem_id` em `vendas`, `servicos` e `clientes`. Quando `nome='Outro'`, o texto
 > livre vai no campo irmão `origem_outro` de cada tabela.
+>
+> Cadastro pelo sistema (`services/origens.ts`): qualquer usuário cria origem nova pelo botão
+> "+ Nova origem" do campo `OrigemSelect` (`components/forms/origem-select.tsx`, usado em venda,
+> serviço e lead); só admin renomeia/ativa/desativa e reclassifica registros "Outro" (texto de
+> `origem_outro` → `origem_id`) no `modal-gerenciar-origens.tsx` (Leads e Relatórios → Leads). Sem
+> exclusão: desativar só tira das listas. Nome único ignorando maiúsculas/espaços. Migration:
+> `.claude/migrations/origens_cliente_cadastro.sql`.
 
 ### `servicos`
 ```

@@ -1,6 +1,7 @@
 'use client'
 
-import { Card, CardHeader, MetricCard } from '@/components/ui'
+import { Settings2 } from 'lucide-react'
+import { Button, Card, CardHeader, MetricCard } from '@/components/ui'
 
 export type OrigemResumo = { nome: string; total: number }
 
@@ -9,6 +10,8 @@ interface LeadsDashboardProps {
   leads: number
   compradores: number
   origens: OrigemResumo[]
+  /** Só passado para admin: abre o cadastro de origens */
+  onGerenciarOrigens?: () => void
 }
 
 const ORIGEM_CORES = ['#B8962E', '#5B8EB8', '#5B8C5B', '#C75B5B', '#8E6BB8', '#C9A84C', '#6B9C9C', '#9C8B72']
@@ -21,7 +24,7 @@ function formatPct(v: number) {
   return `${v.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%`
 }
 
-export function LeadsDashboard({ total, leads, compradores, origens }: LeadsDashboardProps) {
+export function LeadsDashboard({ total, leads, compradores, origens, onGerenciarOrigens }: LeadsDashboardProps) {
   const pctLeads = pct(leads, total)
   const pctCompradores = pct(compradores, total)
 
@@ -83,7 +86,15 @@ export function LeadsDashboard({ total, leads, compradores, origens }: LeadsDash
         </Card>
 
         <Card>
-          <CardHeader title="Origem dos Leads" subtitle="Porcentagem de cada origem na base" />
+          <CardHeader
+            title="Origem dos Leads"
+            subtitle="Porcentagem de cada origem na base"
+            actions={onGerenciarOrigens && (
+              <Button variant="ghost" size="sm" leftIcon={<Settings2 size={13} />} onClick={onGerenciarOrigens}>
+                Gerenciar origens
+              </Button>
+            )}
+          />
           {origens.length === 0 ? (
             <p className="text-sm text-dark-300">Nenhum cadastro ainda.</p>
           ) : (

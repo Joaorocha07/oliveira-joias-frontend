@@ -4,6 +4,8 @@ import { useEffect, useCallback, useState } from 'react'
 import { useForm, Controller } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useAlert } from '@/hooks/use-alert'
+import { OrigemSelect } from '@/components/forms/origem-select'
+import { listarOrigens } from '@/services/origens'
 import { Modal, Button, Select, Input } from '@/components/ui'
 import { CurrencyInput } from '@/components/forms/currency-input'
 import { SearchableSelect, type SelectOption } from '@/components/forms/searchable-select'
@@ -12,7 +14,6 @@ import { ModalQuickVendedor } from '@/components/modals/modal-quick-vendedor'
 import { servicoSchema, type ServicoFormData } from '@/schemas/servico'
 import { createServico, updateServico } from '@/services/servicos'
 import { useAuth } from '@/context/auth-context'
-import { supabase } from '@/lib/supabase'
 import { buscarClientes, buscarProfiles } from '@/services/busca'
 import { today, SERVICO_STATUS_LABEL, FORMA_PAGAMENTO_LABEL, toInputDate, formatMoney } from '@/utils'
 import type { ServicoComCliente, ServicoStatus, FormaPagamento, OrigemCliente } from '@/types'
@@ -111,13 +112,9 @@ export function ModalNovoServico({ open, onClose, onSuccess, servico, displayNum
       reset(buildDefaults(servico))
       setClienteDisplayValue(servico?.cliente?.nome ?? undefined)
       setResponsavelDisplayValue(servico?.responsavel?.nome ?? undefined)
-      supabase
-        .from('origens_cliente')
-        .select('id, nome, ativo, created_at')
-        .order('nome')
-        .then(({ data, error }) => {
-          if (error) alert.error('Erro', 'Erro ao carregar origens.')
-          else setOrigens((data as OrigemCliente[]) ?? [])
+      listarOrigens({ incluirInativas: true }).then(({ data, error }) => {
+          if (error) alert.error('Erro', error)
+          else setOrigens(data)
         })
     }
   }, [open, servico, reset])
@@ -220,20 +217,16 @@ export function ModalNovoServico({ open, onClose, onSuccess, servico, displayNum
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className={isOrigemOutro ? 'flex flex-col gap-1' : 'flex flex-col gap-1 sm:col-span-2'}>
-              <label className="label-base">Origem do cliente</label>
-              <select
-                className="input-base"
-                {...register('origem_id')}
-                onChange={(e) => {
-                  setValue('origem_id', e.target.value || null)
+              <OrigemSelect
+                label="Origem do cliente"
+                value={watchedOrigemId}
+                onChange={(id) => {
+                  setValue('origem_id', id, { shouldDirty: true })
                   setValue('origem_outro', null)
                 }}
-              >
-                <option value="">Não informado</option>
-                {origens.map((origem) => (
-                  <option key={origem.id} value={origem.id}>{origem.nome}</option>
-                ))}
-              </select>
+                origens={origens}
+                onOrigemCriada={(origem) => setOrigens((prev) => [...prev, origem].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')))}
+              />
             </div>
             {isOrigemOutro && (
               <Input

@@ -4,12 +4,13 @@ import { useCallback, useEffect, useState } from 'react'
 import { useForm, Controller } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useAlert } from '@/hooks/use-alert'
+import { OrigemSelect } from '@/components/forms/origem-select'
+import { listarOrigens } from '@/services/origens'
 import { Modal, Button, Select, Input, Textarea } from '@/components/ui'
 import { CurrencyInput } from '@/components/forms/currency-input'
 import { SearchableSelect, type SelectOption } from '@/components/forms/searchable-select'
 import { clienteLeadSchema, clienteToLeadFormData, type ClienteLeadFormData } from '@/schemas/cliente'
 import { updateLead } from '@/services/clientes'
-import { supabase } from '@/lib/supabase'
 import { buscarProfiles } from '@/services/busca'
 import { PRODUTO_INTERESSE_LABEL, STATUS_QUALIFICACAO_LABEL } from '@/utils'
 import type { Cliente, OrigemCliente, ProdutoInteresse, StatusQualificacao } from '@/types'
@@ -50,15 +51,10 @@ export function ModalEditarLead({ open, onClose, onSuccess, cliente }: Props) {
     if (!open || !cliente) return
     reset(clienteToLeadFormData(cliente))
     setVendedorDisplayValue(cliente.vendedor?.nome ?? undefined)
-    supabase
-      .from('origens_cliente')
-      .select('id, nome, ativo, created_at')
-      .eq('ativo', true)
-      .order('nome')
-      .then(({ data, error }) => {
-        if (error) alert.error('Erro', 'Erro ao carregar origens.')
-        else setOrigens((data as OrigemCliente[]) ?? [])
-      })
+    listarOrigens({ incluirInativas: true }).then(({ data, error }) => {
+          if (error) alert.error('Erro', error)
+          else setOrigens(data)
+        })
   }, [open, cliente, reset])
 
   const searchVendedores = useCallback(async (q: string): Promise<SelectOption[]> => {
@@ -122,20 +118,16 @@ export function ModalEditarLead({ open, onClose, onSuccess, cliente }: Props) {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className={isOrigemOutro ? 'flex flex-col gap-1' : 'flex flex-col gap-1 sm:col-span-2'}>
-            <label className="label-base">Origem do lead</label>
-            <select
-              className="input-base"
-              {...register('origem_id')}
-              onChange={(e) => {
-                setValue('origem_id', e.target.value || null)
+            <OrigemSelect
+              label="Origem do lead"
+              value={watchedOrigemId}
+              onChange={(id) => {
+                setValue('origem_id', id, { shouldDirty: true })
                 setValue('origem_outro', null)
               }}
-            >
-              <option value="">Não informado</option>
-              {origens.map((origem) => (
-                <option key={origem.id} value={origem.id}>{origem.nome}</option>
-              ))}
-            </select>
+              origens={origens}
+              onOrigemCriada={(origem) => setOrigens((prev) => [...prev, origem].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')))}
+            />
           </div>
           {isOrigemOutro && (
             <Input label="Onde exatamente?" placeholder="Ex: Feira do bairro..." {...register('origem_outro')} />

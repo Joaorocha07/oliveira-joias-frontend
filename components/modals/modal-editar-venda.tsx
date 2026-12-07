@@ -5,6 +5,8 @@ import { useForm, Controller, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useAlert } from '@/hooks/use-alert'
+import { OrigemSelect } from '@/components/forms/origem-select'
+import { listarOrigens } from '@/services/origens'
 import { Modal, Button, Select, Input, Spinner } from '@/components/ui'
 import { CurrencyInput } from '@/components/forms/currency-input'
 import { SearchableSelect, type SelectOption } from '@/components/forms/searchable-select'
@@ -247,14 +249,10 @@ export function ModalEditarVenda({ open, onClose, onSuccess, venda, displayNum }
             loadProdutoVariacoes(index, item.produto_id, item.variacao_id)
           )),
         )
-        supabase
-          .from('origens_cliente')
-          .select('id, nome, ativo, created_at')
-          .order('nome')
-          .then(({ data, error }) => {
-            if (error) alert.error('Erro', 'Erro ao carregar origens.')
-            else setOrigens((data as OrigemCliente[]) ?? [])
-          })
+        listarOrigens({ incluirInativas: true }).then(({ data, error }) => {
+          if (error) alert.error('Erro', error)
+          else setOrigens(data)
+        })
       }, 0)
 
       return () => window.clearTimeout(timeoutId)
@@ -649,20 +647,16 @@ export function ModalEditarVenda({ open, onClose, onSuccess, venda, displayNum }
           />
 
           <div className="flex flex-col gap-1">
-            <label className="label-base">Origem do cliente</label>
-            <select
-              className="input-base"
-              {...register('origem_id')}
-              onChange={(e) => {
-                setValue('origem_id', e.target.value || null)
-                setValue('origem_outro', null)
-              }}
-            >
-              <option value="">Não informado</option>
-              {origens.map((origem) => (
-                <option key={origem.id} value={origem.id}>{origem.nome}</option>
-              ))}
-            </select>
+            <OrigemSelect
+                label="Origem do cliente"
+                value={watchedOrigemId}
+                onChange={(id) => {
+                  setValue('origem_id', id, { shouldDirty: true })
+                  setValue('origem_outro', null)
+                }}
+                origens={origens}
+                onOrigemCriada={(origem) => setOrigens((prev) => [...prev, origem].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')))}
+              />
           </div>
         </div>
 
