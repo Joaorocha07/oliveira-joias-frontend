@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabase'
-import { gerarDatasParcelas } from '@/utils'
+import { calcularSaldoCrediario, formatDate, formatMoney, gerarDatasParcelas } from '@/utils'
 import type { PagarParcelaFormData, EditarCrediarioFormData, EditarValorParcelaFormData } from '@/schemas/crediario'
 
 async function recalcularSaldoCrediario(crediarioId: string): Promise<{ error: string | null }> {
@@ -11,16 +11,15 @@ async function recalcularSaldoCrediario(crediarioId: string): Promise<{ error: s
 
   if (fetchError) return { error: fetchError.message }
 
-  const { data: parcelasPagas, error: parcelasError } = await supabase
+  const { data: parcelas, error: parcelasError } = await supabase
     .from('crediario_parcelas')
-    .select('valor_pago')
+    .select('valor, valor_pago, status')
     .eq('crediario_id', crediarioId)
-    .eq('status', 'pago')
 
   if (parcelasError) return { error: parcelasError.message }
 
-  const totalPago = (parcelasPagas ?? []).reduce((sum, p) => sum + (p.valor_pago ?? 0), 0)
-  const novoSaldo = Math.max(0, crediario.total - crediario.entrada - totalPago)
+  // Mesmo critério da tela e dos relatórios: pagas e perdas saem do saldo
+  const novoSaldo = calcularSaldoCrediario(crediario, parcelas)
   const novoStatus = crediario.status === 'cancelado'
     ? 'cancelado'
     : novoSaldo <= 0
@@ -35,14 +34,22 @@ async function recalcularSaldoCrediario(crediarioId: string): Promise<{ error: s
   return { error: updateError?.message ?? null }
 }
 
+function mensagemErroPerda(message: string): string {
+  if (message.includes('parcela_status') && message.includes('perda')) {
+    return 'O status "Não Pago / Perda" ainda não existe no banco. Rode a migration .claude/migrations/crediario_parcela_perda.sql no Supabase.'
+  }
+  return message
+}
+
 export async function pagarParcela(
   parcelaId: string,
   crediarioId: string,
   data: PagarParcelaFormData,
   userId: string,
 ): Promise<{ error: string | null }> {
-  // Update parcela
-  const { error: parcelaError } = await supabase
+  // Update parcela — só se ainda estiver em aberto. Evita lançamento duplicado no
+  // caixa (clique duplo / dois usuários) e recebimento de parcela baixada como perda.
+  const { data: atualizadas, error: parcelaError } = await supabase
     .from('crediario_parcelas')
     .update({
       status: 'pago',
@@ -53,8 +60,13 @@ export async function pagarParcela(
       recebido_por: userId,
     })
     .eq('id', parcelaId)
+    .in('status', ['pendente', 'vencido'])
+    .select('id')
 
   if (parcelaError) return { error: parcelaError.message }
+  if (!atualizadas || atualizadas.length === 0) {
+    return { error: 'Esta parcela já foi paga, cancelada ou baixada como perda. Atualize a tela.' }
+  }
 
   // Recompute saldo from source of truth — parcela already updated above
   const saldoResult = await recalcularSaldoCrediario(crediarioId)
@@ -154,6 +166,10 @@ export async function editarValorParcela(
 
   if (parcelaFetchError) return { error: parcelaFetchError.message }
 
+  if (parcelaAtual.status === 'perda') {
+    return { error: 'Parcela baixada como perda. Reverta a perda antes de alterar o valor.' }
+  }
+
   if (parcelaAtual.status === 'pago' && data.valor < (parcelaAtual.valor_pago ?? 0)) {
     return { error: 'Valor da parcela nao pode ser menor que o valor ja recebido.' }
   }
@@ -182,11 +198,8 @@ export async function editarValorParcela(
   if (parcelasError) return { error: parcelasError.message }
 
   const totalParcelas = (parcelas ?? []).reduce((sum, p) => sum + (p.valor ?? 0), 0)
-  const totalPago = (parcelas ?? [])
-    .filter((p) => p.status === 'pago')
-    .reduce((sum, p) => sum + (p.valor_pago ?? 0), 0)
   const novoTotal = Math.round(((crediario.entrada ?? 0) + totalParcelas) * 100) / 100
-  const novoSaldo = Math.max(0, Math.round((novoTotal - (crediario.entrada ?? 0) - totalPago) * 100) / 100)
+  const novoSaldo = calcularSaldoCrediario({ total: novoTotal, entrada: crediario.entrada ?? 0 }, parcelas)
   const novoStatus = novoSaldo <= 0 ? 'quitado' : 'em_dia'
   const valorParcela = Math.round((totalParcelas / Math.max(1, crediario.num_parcelas ?? 1)) * 100) / 100
 
@@ -240,6 +253,19 @@ export async function updateCrediario(
   if (checkError) return { error: checkError.message }
   if (parcelasPagas && parcelasPagas.length > 0) {
     return { error: `${parcelasPagas.length} parcela(s) já pagas. Não é possível editar as condições.` }
+  }
+
+  // Editar as condições recria todas as parcelas — apagaria o histórico das perdas
+  // (filtro em JS: .eq('status', 'perda') quebraria antes da migration do enum)
+  const { data: parcelasStatus, error: perdaCheckError } = await supabase
+    .from('crediario_parcelas')
+    .select('status')
+    .eq('crediario_id', crediarioId)
+
+  if (perdaCheckError) return { error: perdaCheckError.message }
+  const parcelasPerda = (parcelasStatus ?? []).filter((p) => p.status === 'perda')
+  if (parcelasPerda.length > 0) {
+    return { error: `${parcelasPerda.length} parcela(s) baixada(s) como perda. Não é possível editar as condições.` }
   }
 
   const { data: crediario, error: fetchError } = await supabase
@@ -365,4 +391,180 @@ export async function updateCrediario(
   }
 
   return { error: null }
+}
+
+// ── Baixa manual de parcela: Não Pago / Perda ───────────────────────────
+// Decisão sempre manual e por parcela (sem baixa automática por atraso). A parcela
+// continua gravada; só deixa de compor o saldo a receber. Não mexe no Caixa.
+
+interface ParcelaParaHistorico {
+  id: string
+  numero: number
+  valor: number
+  status: string
+  data_vencimento: string
+  cliente_id: string
+  crediario: { venda: { numero: number } | { numero: number }[] | null } | { venda: { numero: number } | { numero: number }[] | null }[] | null
+}
+
+async function buscarParcelaParaHistorico(
+  parcelaId: string,
+  crediarioId: string,
+): Promise<{ data: ParcelaParaHistorico | null; error: string | null }> {
+  const { data, error } = await supabase
+    .from('crediario_parcelas')
+    .select('id, numero, valor, status, data_vencimento, cliente_id, crediario:crediario(venda:vendas(numero))')
+    .eq('id', parcelaId)
+    .eq('crediario_id', crediarioId)
+    .single()
+
+  if (error) return { data: null, error: error.message }
+  return { data: data as unknown as ParcelaParaHistorico, error: null }
+}
+
+function descreverParcela(parcela: ParcelaParaHistorico): string {
+  const crediarioRaw = parcela.crediario
+  const crediario = Array.isArray(crediarioRaw) ? crediarioRaw[0] : crediarioRaw
+  const vendaRaw = crediario?.venda ?? null
+  const venda = Array.isArray(vendaRaw) ? vendaRaw[0] : vendaRaw
+  const origem = venda?.numero ? ` da Venda #${venda.numero}` : ''
+  return `Parcela ${String(parcela.numero).padStart(2, '0')}${origem} (${formatMoney(parcela.valor)}, venc. ${formatDate(parcela.data_vencimento)})`
+}
+
+async function registrarHistoricoParcela(
+  clienteId: string,
+  descricao: string,
+  userId: string,
+): Promise<{ error: string | null }> {
+  const { error } = await supabase.from('cliente_timeline').insert({
+    cliente_id: clienteId,
+    tipo: 'sistema',
+    descricao,
+    created_by: userId,
+  })
+  return { error: error?.message ?? null }
+}
+
+export async function marcarParcelaComoPerda(
+  parcelaId: string,
+  crediarioId: string,
+  motivo: string,
+  userId: string,
+): Promise<{ error: string | null }> {
+  const { data: parcela, error: fetchError } = await buscarParcelaParaHistorico(parcelaId, crediarioId)
+  if (fetchError || !parcela) return { error: fetchError ?? 'Parcela não encontrada.' }
+  if (parcela.status === 'pago') return { error: 'Parcela já paga não pode ser marcada como perda.' }
+  if (parcela.status === 'perda') return { error: 'Parcela já está marcada como perda.' }
+  if (parcela.status === 'cancelado') return { error: 'Parcela cancelada não pode ser marcada como perda.' }
+
+  const motivoLimpo = motivo.trim() || null
+  const { data: atualizadas, error: updateError } = await supabase
+    .from('crediario_parcelas')
+    .update({
+      status: 'perda',
+      perda_em: new Date().toISOString(),
+      perda_por: userId,
+      perda_motivo: motivoLimpo,
+    })
+    .eq('id', parcelaId)
+    .in('status', ['pendente', 'vencido'])
+    .select('id')
+
+  if (updateError) return { error: mensagemErroPerda(updateError.message) }
+  if (!atualizadas || atualizadas.length === 0) {
+    return { error: 'A parcela mudou de status enquanto você editava. Atualize a tela.' }
+  }
+
+  const saldoResult = await recalcularSaldoCrediario(crediarioId)
+  if (saldoResult.error) return saldoResult
+
+  return registrarHistoricoParcela(
+    parcela.cliente_id,
+    `${descreverParcela(parcela)} marcada como Não Pago / Perda${motivoLimpo ? ` — motivo: ${motivoLimpo}` : ''}`,
+    userId,
+  )
+}
+
+export async function reverterPerdaParcela(
+  parcelaId: string,
+  crediarioId: string,
+  userId: string,
+): Promise<{ error: string | null }> {
+  const { data: parcela, error: fetchError } = await buscarParcelaParaHistorico(parcelaId, crediarioId)
+  if (fetchError || !parcela) return { error: fetchError ?? 'Parcela não encontrada.' }
+  if (parcela.status !== 'perda') return { error: 'Parcela não está marcada como perda.' }
+
+  const { data: atualizadas, error: updateError } = await supabase
+    .from('crediario_parcelas')
+    .update({ status: 'pendente', perda_em: null, perda_por: null, perda_motivo: null })
+    .eq('id', parcelaId)
+    .eq('status', 'perda')
+    .select('id')
+
+  if (updateError) return { error: updateError.message }
+  if (!atualizadas || atualizadas.length === 0) {
+    return { error: 'A parcela mudou de status enquanto você editava. Atualize a tela.' }
+  }
+
+  const saldoResult = await recalcularSaldoCrediario(crediarioId)
+  if (saldoResult.error) return saldoResult
+
+  return registrarHistoricoParcela(
+    parcela.cliente_id,
+    `${descreverParcela(parcela)}: perda revertida — parcela voltou para cobrança`,
+    userId,
+  )
+}
+
+export async function excluirParcela(
+  parcelaId: string,
+  crediarioId: string,
+  userId: string,
+): Promise<{ error: string | null }> {
+  const { data: parcela, error: fetchError } = await buscarParcelaParaHistorico(parcelaId, crediarioId)
+  if (fetchError || !parcela) return { error: fetchError ?? 'Parcela não encontrada.' }
+  if (parcela.status === 'pago') {
+    return { error: 'Parcela paga tem lançamento no caixa e não pode ser excluída.' }
+  }
+
+  const { data: crediario, error: crediarioError } = await supabase
+    .from('crediario')
+    .select('total, num_parcelas')
+    .eq('id', crediarioId)
+    .single()
+
+  if (crediarioError) return { error: crediarioError.message }
+
+  // Registra antes de apagar: se o histórico falhar, nada é excluído
+  const historico = await registrarHistoricoParcela(
+    parcela.cliente_id,
+    `${descreverParcela(parcela)} excluída do crediário`,
+    userId,
+  )
+  if (historico.error) return historico
+
+  const { data: excluidas, error: deleteError } = await supabase
+    .from('crediario_parcelas')
+    .delete()
+    .eq('id', parcelaId)
+    .neq('status', 'pago')
+    .select('id')
+
+  if (deleteError) return { error: deleteError.message }
+  if (!excluidas || excluidas.length === 0) {
+    return { error: 'Não foi possível excluir a parcela (já paga ou sem permissão).' }
+  }
+
+  // Parcela excluída deixa de ser devida: sai do total do crediário
+  const { error: totalError } = await supabase
+    .from('crediario')
+    .update({
+      total: Math.max(0, Math.round(((crediario.total ?? 0) - (parcela.valor ?? 0)) * 100) / 100),
+      num_parcelas: Math.max(0, (crediario.num_parcelas ?? 1) - 1),
+    })
+    .eq('id', crediarioId)
+
+  if (totalError) return { error: totalError.message }
+
+  return recalcularSaldoCrediario(crediarioId)
 }

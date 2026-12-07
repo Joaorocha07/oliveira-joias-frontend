@@ -95,6 +95,7 @@ export const PARCELA_STATUS_LABEL: Record<ParcelaStatus, string> = {
   pago: 'Pago',
   vencido: 'Vencido',
   cancelado: 'Cancelado',
+  perda: 'Não Pago / Perda',
 }
 
 export const CREDIARIO_STATUS_LABEL: Record<CrediarioStatus, string> = {
@@ -330,6 +331,7 @@ export function parcelaStatusVariant(status: ParcelaStatus): BadgeVariant {
     pago: 'success',
     vencido: 'danger',
     cancelado: 'gray',
+    perda: 'gray',
   }
   return map[status]
 }
@@ -364,6 +366,42 @@ export function gerarDatasParcelas(
 
 export function parcelaVencida(dataVencimento: string): boolean {
   return isBefore(startOfDay(parseISO(dataVencimento)), startOfDay(new Date()))
+}
+
+// ── CREDIÁRIO: CRITÉRIO ÚNICO DE SALDO ─────────────────────────
+// Parcela "em aberto" = ainda há expectativa de recebimento. Pagas, canceladas e
+// baixadas como perda (decisão manual do usuário) ficam de fora.
+interface ParcelaSaldoInput {
+  status: ParcelaStatus | string
+  valor?: number | null
+  valor_pago?: number | null
+}
+
+export function parcelaEmAberto(parcela: Pick<ParcelaSaldoInput, 'status'>): boolean {
+  return parcela.status !== 'pago' && parcela.status !== 'cancelado' && parcela.status !== 'perda'
+}
+
+export function totalPerdasCrediario(parcelas: ParcelaSaldoInput[] | null | undefined): number {
+  return (parcelas ?? [])
+    .filter((p) => p.status === 'perda')
+    .reduce((sum, p) => sum + (p.valor ?? 0), 0)
+}
+
+/**
+ * Saldo a receber do crediário: total − entrada − recebido nas parcelas − perdas.
+ * Mesma regra em services/crediario.ts (persistida em crediario.saldo), tela de
+ * Crediário, Painel Geral e Relatórios.
+ */
+export function calcularSaldoCrediario(
+  crediario: { total: number; entrada: number },
+  parcelas: ParcelaSaldoInput[] | null | undefined,
+): number {
+  const lista = parcelas ?? []
+  const totalPago = lista
+    .filter((p) => p.status === 'pago')
+    .reduce((sum, p) => sum + (p.valor_pago ?? 0), 0)
+  const saldo = (crediario.total ?? 0) - (crediario.entrada ?? 0) - totalPago - totalPerdasCrediario(lista)
+  return Math.max(0, Math.round(saldo * 100) / 100)
 }
 
 // ── ORÇAMENTOS: CONDIÇÃO DE PAGAMENTO ──────────────────────────

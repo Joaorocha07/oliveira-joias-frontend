@@ -12,9 +12,11 @@ import { usePagination } from '@/hooks/use-pagination'
 import { ModalPagarParcela } from '@/components/modals/modal-pagar-parcela'
 import { ModalEditarValorParcela } from '@/components/modals/modal-editar-valor-parcela'
 import { ModalEditarCrediario } from '@/components/modals/modal-editar-crediario'
+import { ModalBaixaParcela, type AcaoBaixaParcela } from '@/components/modals/modal-baixa-parcela'
 import { DrawerDetalheCrediario, type CrediarioRow } from '@/components/crediario/drawer-detalhe-crediario'
 import {
   formatMoney, formatDate, crediarioStatusVariant, CREDIARIO_STATUS_LABEL, today, parcelaVencida,
+  parcelaEmAberto, calcularSaldoCrediario,
 } from '@/utils'
 import type { CrediarioParcela, CrediarioStatus } from '@/types'
 import { correspondeBusca } from '@/utils/search'
@@ -22,23 +24,19 @@ import { correspondeBusca } from '@/utils/search'
 // ── Computed helpers ──────────────────────────────────────────────
 
 function computeSaldo(c: CrediarioRow): number {
-  const parcelas = c.parcelas ?? []
-  const totalPago = parcelas.filter((p) => p.status === 'pago').reduce((sum, p) => sum + p.valor_pago, 0)
-  return Math.max(0, c.total - c.entrada - totalPago)
+  return calcularSaldoCrediario(c, c.parcelas)
 }
 
 function computeStatus(c: CrediarioRow): CrediarioStatus {
   if (c.status === 'cancelado') return 'cancelado'
   const saldoAtual = computeSaldo(c)
   if (saldoAtual <= 0) return 'quitado'
-  const atrasada = (c.parcelas ?? []).some(
-    (p) => p.status !== 'pago' && p.status !== 'cancelado' && parcelaVencida(p.data_vencimento),
-  )
+  const atrasada = (c.parcelas ?? []).some((p) => parcelaEmAberto(p) && parcelaVencida(p.data_vencimento))
   return atrasada ? 'vencido' : 'em_dia'
 }
 
 function proxVencimento(parcelas: CrediarioParcela[] | null | undefined): CrediarioParcela | null {
-  const pending = (parcelas ?? []).filter((p) => p.status !== 'pago' && p.status !== 'cancelado')
+  const pending = (parcelas ?? []).filter(parcelaEmAberto)
   if (pending.length === 0) return null
   return pending.sort((a, b) => a.data_vencimento.localeCompare(b.data_vencimento))[0]
 }
@@ -60,6 +58,7 @@ function ParcelasBadge({ c }: { c: CrediarioRow }) {
   const parcelas = c.parcelas ?? []
   const total = parcelas.length
   const pagas = parcelas.filter((p) => p.status === 'pago').length
+  const perdas = parcelas.filter((p) => p.status === 'perda').length
   const ratio = total > 0 ? pagas / total : 0
   const colorClass =
     ratio >= 0.5
@@ -68,8 +67,18 @@ function ParcelasBadge({ c }: { c: CrediarioRow }) {
         ? 'bg-yellow-100 text-yellow-700'
         : 'bg-red-100 text-red-700'
   return (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${colorClass}`}>
-      {pagas}/{total}
+    <span className="inline-flex items-center gap-1">
+      <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${colorClass}`}>
+        {pagas}/{total}
+      </span>
+      {perdas > 0 && (
+        <span
+          className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-dark-100 text-dark-500"
+          title="Parcelas baixadas como Não Pago / Perda"
+        >
+          {perdas} perda{perdas !== 1 ? 's' : ''}
+        </span>
+      )}
     </span>
   )
 }
@@ -96,13 +105,16 @@ export default function CrediarioPage() {
   const [parcelaValorSelecionada, setParcelaValorSelecionada] = useState<CrediarioParcela | null>(null)
   const [modalPagarOpen, setModalPagarOpen] = useState(false)
   const [modalEditarValorOpen, setModalEditarValorOpen] = useState(false)
+  const [acaoParcela, setAcaoParcela] = useState<{ parcela: CrediarioParcela; acao: AcaoBaixaParcela } | null>(null)
 
   const loadCrediarios = useCallback(async () => {
     const { data, error } = await supabase
       .from('crediario')
       .select('*, cliente:clientes(nome, telefone), parcelas:crediario_parcelas(*), venda:vendas(numero, data_venda, forma_pagamento, vendedor_id)')
-      .gte('created_at', `${dataInicio}T00:00:00`)
-      .lte('created_at', `${dataFim}T23:59:59`)
+      // Limites no fuso local (created_at é timestamptz; string sem offset seria lida como UTC
+      // e crediários abertos após as 21h cairiam no dia seguinte)
+      .gte('created_at', new Date(`${dataInicio}T00:00:00`).toISOString())
+      .lte('created_at', new Date(`${dataFim}T23:59:59.999`).toISOString())
       .order('created_at', { ascending: false })
 
     if (error) {
@@ -308,6 +320,15 @@ export default function CrediarioPage() {
         onEditarCrediario={handleEditarCrediario}
         onReceberParcela={handleReceberParcela}
         onEditarValorParcela={handleEditarValorParcela}
+        onAcaoParcela={(parcela, acao) => setAcaoParcela({ parcela, acao })}
+      />
+
+      <ModalBaixaParcela
+        open={!!acaoParcela}
+        onClose={() => setAcaoParcela(null)}
+        onSuccess={refreshAndSync}
+        parcela={acaoParcela?.parcela ?? null}
+        acao={acaoParcela?.acao ?? null}
       />
 
       <ModalEditarCrediario

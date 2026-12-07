@@ -55,8 +55,17 @@ status, observacoes, created_by, created_at, updated_at
 ```
 id, crediario_id, cliente_id, numero, valor, valor_pago,
 data_vencimento, data_pagamento, forma_pagamento,
-status, observacoes, recebido_por, created_at, updated_at
+status, observacoes, recebido_por, created_at, updated_at,
+perda_em, perda_por, perda_motivo   ← preenchidos quando status='perda'
 ```
+> `status` (enum `parcela_status`) aceita também `'perda'` ("Não Pago / Perda"), definido **só
+> manualmente** pelo usuário em parcelas atrasadas (drawer do crediário → `marcarParcelaComoPerda()`
+> em `services/crediario.ts`; sem baixa automática por atraso). Perda sai do saldo a receber, não é
+> recebimento e não gera lançamento no Caixa; pode ser revertida (`reverterPerdaParcela`). Excluir
+> parcela (`excluirParcela`) só vale para não pagas e reduz `crediario.total`. As três ações gravam
+> evento em `cliente_timeline`. Critério único de saldo: `calcularSaldoCrediario()` em
+> `utils/index.ts` (total − entrada − pagas − perdas), igual em `crediario.saldo`, tela, Painel e
+> Relatórios. Migration: `.claude/migrations/crediario_parcela_perda.sql`.
 
 ### `clientes`
 ```
@@ -234,6 +243,13 @@ observacoes, editado, created_by, updated_by, created_at, updated_at
 > (custos adicionais, ver `venda_custos`), `'folha_pagamento'`/`'folha_vale'` (folha de pagamento). `referencia_id` aponta para o id da
 > respectiva linha de origem. Lançamentos manuais (criados direto na tela Caixa) têm
 > `referencia_id`/`referencia_tipo` nulos.
+>
+> **Painel Geral usa esta tabela como fonte dos recebimentos** (mesmo filtro por `data_lancamento`
+> do Caixa): Vendas = `'venda'` + `'crediario_parcela'` de crediário de venda; Serviços = `'servico'`
+> + `'crediario'` + parcelas de crediário de OS (`venda_id` nulo); o resto = outras entradas. A soma
+> bate com "Total de Entradas" do Caixa. Não recalcular recebimentos a partir de
+> `vendas`/`crediario.created_at`/`servicos.pago` no Painel — isso gerava divergência (fuso UTC em
+> `created_at`, OS paga no crediário contada cheia).
 >
 > Atenção: em `services/servicos.ts`, `updateServicoStatus()` (usado no select rápido de status da
 > tela `/servicos`) só atualiza `servicos.status`/`pago` — **não** cria/edita lançamento em caixa.

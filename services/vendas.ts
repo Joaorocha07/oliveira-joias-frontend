@@ -437,15 +437,17 @@ export async function updateVenda(
       .maybeSingle()
 
     if (existing) {
-      const { data: parcelasPagas, error: parcelasPagasError } = await supabase
+      // Parcelas pagas ou baixadas como perda travam a regeneração das parcelas
+      // (regenerar apagaria o pagamento/histórico da perda)
+      const { data: parcelasStatus, error: parcelasPagasError } = await supabase
         .from('crediario_parcelas')
-        .select('id')
+        .select('id, status')
         .eq('crediario_id', existing.id)
-        .eq('status', 'pago')
 
       if (parcelasPagasError) return { error: parcelasPagasError.message }
-      if ((parcelasPagas ?? []).length > 0 && existing.total !== total) {
-        return { error: 'Nao e possivel alterar o valor de uma venda no crediario com parcelas pagas.' }
+      const parcelasPagas = (parcelasStatus ?? []).filter((p) => p.status === 'pago' || p.status === 'perda')
+      if (parcelasPagas.length > 0 && existing.total !== total) {
+        return { error: 'Nao e possivel alterar o valor de uma venda no crediario com parcelas pagas ou baixadas como perda.' }
       }
 
       if ((parcelasPagas ?? []).length === 0) {

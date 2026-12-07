@@ -10,7 +10,7 @@ export type VendaTipo = 'normal' | 'livre'
 export type VendaStatus = 'orcamento' | 'pendente' | 'pago' | 'crediario' | 'cancelado'
 export type FormaPagamento = 'dinheiro' | 'pix' | 'cartao_debito' | 'cartao_credito' | 'crediario' | 'transferencia' | 'cheque' | 'misto'
 export type CrediarioStatus = 'em_dia' | 'vencido' | 'quitado' | 'cancelado'
-export type ParcelaStatus = 'pendente' | 'pago' | 'vencido' | 'cancelado'
+export type ParcelaStatus = 'pendente' | 'pago' | 'vencido' | 'cancelado' | 'perda'
 export type LancamentoTipo = 'entrada' | 'saida'
 export type ServicoStatus = 'orcamento' | 'aguardando' | 'em_andamento' | 'concluido' | 'cancelado'
 export type EstoqueMovimentoTipo = 'entrada' | 'saida' | 'ajuste' | 'devolucao'
@@ -370,6 +370,10 @@ export interface CrediarioParcela {
   status: ParcelaStatus
   observacoes: string | null
   recebido_por: string | null
+  /** Preenchidos quando status = 'perda' (baixa manual como Não pago / Perda) */
+  perda_em?: string | null
+  perda_por?: string | null
+  perda_motivo?: string | null
   created_at: string
   updated_at: string
   cliente?: Cliente

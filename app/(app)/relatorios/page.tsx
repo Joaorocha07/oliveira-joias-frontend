@@ -15,7 +15,7 @@ import {
 } from '@/components/ui'
 import { usePagination } from '@/hooks/use-pagination'
 import { SearchableSelect, type SelectOption } from '@/components/forms/searchable-select'
-import { formatMoney, formatDate, FORMA_PAGAMENTO_LABEL, PRODUTO_CATEGORIA_LABEL, SERVICO_STATUS_LABEL, today, calcularLucroVenda } from '@/utils'
+import { formatMoney, formatDate, FORMA_PAGAMENTO_LABEL, PRODUTO_CATEGORIA_LABEL, SERVICO_STATUS_LABEL, today, calcularLucroVenda, calcularSaldoCrediario } from '@/utils'
 import { TabelaLucroVendas, type LinhaLucroVenda } from '@/components/relatorios/tabela-lucro-vendas'
 import { Search, ChevronUp, ChevronDown } from 'lucide-react'
 import type { EstoqueMovimentoTipo, ProdutoCategoria, VwEstoqueAtual, ServicoStatus, ContaPagar } from '@/types'
@@ -127,6 +127,7 @@ interface ServicoRelatorio {
   valor: number
   custo_estimado: number | null
   pago: boolean
+  forma_pagamento: string | null
   data_entrada: string
   origem_id: string | null
   origem_outro: string | null
@@ -146,7 +147,7 @@ interface CrediarioRow {
   total: number
   entrada: number
   saldo: number
-  parcelas?: { valor_pago: number; status: string }[] | null
+  parcelas?: { valor: number; valor_pago: number; status: string }[] | null
   venda?: { vendedor_id: string | null } | { vendedor_id: string | null }[] | null
 }
 
@@ -305,7 +306,7 @@ export default function RelatoriosPage() {
 
     let servicosQuery = supabase
       .from('servicos')
-      .select('status, tipo, valor, custo_estimado, pago, data_entrada, origem_id, origem_outro, responsavel_id, custos:venda_custos(valor, venda_id)')
+      .select('status, tipo, valor, custo_estimado, pago, forma_pagamento, data_entrada, origem_id, origem_outro, responsavel_id, custos:venda_custos(valor, venda_id)')
       .gte('data_entrada', dataInicio)
       .lte('data_entrada', dataFim)
     if (escopoVendedor) servicosQuery = servicosQuery.eq('responsavel_id', escopoVendedor)
@@ -320,7 +321,7 @@ export default function RelatoriosPage() {
         .lte('created_at', fimCompleto),
       supabase
         .from('crediario')
-        .select('venda_id, total, entrada, saldo, parcelas:crediario_parcelas(valor_pago, status), venda:vendas(vendedor_id)')
+        .select('venda_id, total, entrada, saldo, parcelas:crediario_parcelas(valor, valor_pago, status), venda:vendas(vendedor_id)')
         .not('status', 'eq', 'cancelado'),
       supabase
         .from('crediario_parcelas')
@@ -436,7 +437,11 @@ export default function RelatoriosPage() {
 
     const servicosAtivos = servicos.filter((s) => s.status !== 'cancelado')
     const servicoValorTotal = servicosAtivos.reduce((sum, s) => sum + (s.valor ?? 0), 0)
-    const servicoRecebido = servicosAtivos.filter((s) => s.pago).reduce((sum, s) => sum + (s.valor ?? 0), 0)
+    // OS marcada como paga no crediário não é dinheiro recebido: só a entrada/parcelas
+    // entram no caixa (mesmo critério do Caixa e do Painel Geral)
+    const servicoRecebido = servicosAtivos
+      .filter((s) => s.pago && s.forma_pagamento !== 'crediario')
+      .reduce((sum, s) => sum + (s.valor ?? 0), 0)
     // Custo estimado da OS + custos adicionais vinculados só à OS (os vinculados a venda entram no lucro da venda)
     const servicoSaidas = servicosAtivos.reduce((sum, s) => (
       sum + (s.custo_estimado ?? 0) + (s.custos ?? []).filter((c) => !c.venda_id).reduce((t, c) => t + c.valor, 0)
@@ -456,11 +461,10 @@ export default function RelatoriosPage() {
     const crediarioEntradaNoPeriodo = crediariosNoPeriodo.reduce((sum, c) => sum + (c.entrada ?? 0), 0)
     const crediarioRecebido = crediarioEntradaNoPeriodo + crediarioParcPagas
 
-    const crediarioAVencer = crediariosNoPeriodo.reduce((sum, c) => {
-      const pagas = Array.isArray(c.parcelas) ? c.parcelas : []
-      const totalPagoCrediario = pagas.filter((p) => p.status === 'pago').reduce((s, p) => s + (p.valor_pago ?? 0), 0)
-      return sum + Math.max(0, c.total - c.entrada - totalPagoCrediario)
-    }, 0)
+    // Mesmo critério do Crediário/Painel: parcelas baixadas como perda não são mais a receber
+    const crediarioAVencer = crediariosNoPeriodo.reduce((sum, c) => (
+      sum + calcularSaldoCrediario(c, Array.isArray(c.parcelas) ? c.parcelas : [])
+    ), 0)
 
     return {
       faturamento,

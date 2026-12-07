@@ -39,22 +39,78 @@ interface DashboardRecebimento {
   data: string
 }
 
-interface DashboardParcelaPaga {
-  valor_pago: number
-  data_pagamento: string | null
-}
-
-interface DashboardCrediarioEntrada {
-  entrada: number
-  created_at: string
-}
-
 interface DashboardLancamento {
   tipo: 'entrada' | 'saida'
   descricao: string | null
   valor: number
+  data_lancamento: string
+  referencia_id: string | null
   referencia_tipo: string | null
   forma_pagamento: string | null
+}
+
+type OrigemEntrada = 'venda' | 'servico' | 'outra'
+
+// Recebimentos do Painel = lançamentos de entrada do Caixa (mesma fonte, mesmo filtro
+// de data_lancamento). Assim Vendas + Serviços + Outras entradas = Entradas do Caixa.
+// Antes o Painel recalculava a partir de vendas/parcelas/OS e divergia do Caixa:
+// entrada de crediário filtrada por created_at em UTC (vendas após 21h caíam no dia
+// seguinte), OS paga no crediário contada com valor cheio e entrada contada em dobro.
+function classificarEntrada(
+  lancamento: DashboardLancamento,
+  parcelasDeServico: Set<string>,
+): OrigemEntrada {
+  switch (lancamento.referencia_tipo) {
+    case 'venda':
+      return 'venda'
+    case 'crediario_parcela':
+      return lancamento.referencia_id && parcelasDeServico.has(lancamento.referencia_id) ? 'servico' : 'venda'
+    case 'servico':
+    case 'crediario': // entrada de crediário aberto por uma OS (services/servicos.ts)
+      return 'servico'
+    default:
+      return 'outra'
+  }
+}
+
+function isRecebimentoCrediario(lancamento: DashboardLancamento): boolean {
+  if (lancamento.referencia_tipo === 'crediario_parcela' || lancamento.referencia_tipo === 'crediario') return true
+  return lancamento.referencia_tipo === 'venda' && (lancamento.descricao ?? '').startsWith('Entrada crediario')
+}
+
+async function carregarLancamentos(dataInicio: string, dataFim: string): Promise<DashboardLancamento[]> {
+  const pageSize = 1000
+  const all: DashboardLancamento[] = []
+  let offset = 0
+  while (true) {
+    const { data } = await supabase
+      .from('lancamentos')
+      .select('tipo, descricao, valor, data_lancamento, referencia_id, referencia_tipo, forma_pagamento')
+      .gte('data_lancamento', dataInicio)
+      .lte('data_lancamento', dataFim)
+      .order('id')
+      .range(offset, offset + pageSize - 1)
+    if (!data || data.length === 0) break
+    all.push(...(data as DashboardLancamento[]))
+    if (data.length < pageSize) break
+    offset += pageSize
+  }
+  return all
+}
+
+// Parcelas pagas que pertencem a crediário de OS (crediario.venda_id nulo)
+async function carregarParcelasDeServico(parcelaIds: string[]): Promise<Set<string>> {
+  const resultado = new Set<string>()
+  const chunkSize = 150
+  for (let i = 0; i < parcelaIds.length; i += chunkSize) {
+    const { data } = await supabase
+      .from('crediario_parcelas')
+      .select('id, crediario:crediario!inner(venda_id)')
+      .in('id', parcelaIds.slice(i, i + chunkSize))
+      .is('crediario.venda_id', null)
+    ;(data ?? []).forEach((row) => resultado.add((row as { id: string }).id))
+  }
+  return resultado
 }
 
 
@@ -84,6 +140,7 @@ interface DashboardState {
   faturamentoPeriodo: number
   faturamentoAnterior: number
   entradasPeriodo: number
+  outrasEntradasPeriodo: number
   saidasPeriodo: number
   saldoCaixa: number
   crediarioAberto: number
@@ -118,6 +175,7 @@ const INITIAL: DashboardState = {
   faturamentoPeriodo: 0,
   faturamentoAnterior: 0,
   entradasPeriodo: 0,
+  outrasEntradasPeriodo: 0,
   saidasPeriodo: 0,
   saldoCaixa: 0,
   crediarioAberto: 0,
@@ -187,32 +245,17 @@ function AdminDashboard() {
     const periodoAnteriorFim = format(subDays(inicio, 1), 'yyyy-MM-dd')
     const periodoAnteriorInicio = format(subDays(inicio, diasPeriodo + 1), 'yyyy-MM-dd')
 
-    const lancamentos = await (async () => {
-      const pageSize = 1000
-      const all: Array<{ tipo: string; descricao: string; valor: number; referencia_tipo: string; forma_pagamento: string }> = []
-      let offset = 0
-      while (true) {
-        const { data } = await supabase
-          .from('lancamentos')
-          .select('tipo, descricao, valor, referencia_tipo, forma_pagamento')
-          .gte('data_lancamento', dataInicio)
-          .lte('data_lancamento', dataFim)
-          .range(offset, offset + pageSize - 1)
-        if (!data || data.length === 0) break
-        all.push(...data)
-        if (data.length < pageSize) break
-        offset += pageSize
-      }
-      return all
-    })()
+    const [lancamentosPeriodo, lancamentosAnterior] = await Promise.all([
+      carregarLancamentos(dataInicio, dataFim),
+      carregarLancamentos(periodoAnteriorInicio, periodoAnteriorFim),
+    ])
+    const parcelaIds = [...lancamentosPeriodo, ...lancamentosAnterior]
+      .filter((l) => l.tipo === 'entrada' && l.referencia_tipo === 'crediario_parcela' && l.referencia_id)
+      .map((l) => l.referencia_id as string)
 
     const [
+      parcelasDeServico,
       { data: vendasPeriodo },
-      { data: vendasPeriodoAnterior },
-      { data: parcelasPagasPeriodo },
-      { data: parcelasPagasPeriodoAnterior },
-      { data: entradasCrediarioPeriodo },
-      { data: entradasCrediarioPeriodoAnterior },
       { data: crediariosAbertos },
       { data: servicos },
       { data: vendasRecentes },
@@ -221,41 +264,17 @@ function AdminDashboard() {
       { data: clientes },
       { data: contasPagar },
     ] = await Promise.all([
+      carregarParcelasDeServico([...new Set(parcelaIds)]),
       supabase.from('vendas')
         .select('total, data_venda, forma_pagamento, cliente_id, origem_id, origem_outro')
         .neq('status', 'cancelado')
         .gte('data_venda', dataInicio)
         .lte('data_venda', dataFim),
-      supabase.from('vendas')
-        .select('total, data_venda, forma_pagamento, cliente_id, origem_id, origem_outro')
-        .neq('status', 'cancelado')
-        .gte('data_venda', periodoAnteriorInicio)
-        .lte('data_venda', periodoAnteriorFim),
-      supabase.from('crediario_parcelas')
-        .select('valor_pago, data_pagamento')
-        .eq('status', 'pago')
-        .gte('data_pagamento', dataInicio)
-        .lte('data_pagamento', dataFim),
-      supabase.from('crediario_parcelas')
-        .select('valor_pago, data_pagamento')
-        .eq('status', 'pago')
-        .gte('data_pagamento', periodoAnteriorInicio)
-        .lte('data_pagamento', periodoAnteriorFim),
-      supabase.from('crediario')
-        .select('entrada, created_at')
-        .gt('entrada', 0)
-        .not('status', 'eq', 'cancelado')
-        .gte('created_at', `${dataInicio}T00:00:00`)
-        .lte('created_at', `${dataFim}T23:59:59`),
-      supabase.from('crediario')
-        .select('entrada, created_at')
-        .gt('entrada', 0)
-        .not('status', 'eq', 'cancelado')
-        .gte('created_at', `${periodoAnteriorInicio}T00:00:00`)
-        .lte('created_at', `${periodoAnteriorFim}T23:59:59`),
+      // saldo já desconta pagas e perdas (recalcularSaldoCrediario em services/crediario.ts)
       supabase.from('crediario')
         .select('saldo')
-        .in('status', ['em_dia', 'vencido']),
+        .in('status', ['em_dia', 'vencido'])
+        .gt('saldo', 0),
       supabase.from('servicos')
         .select('id, status, valor, custo_estimado, pago, origem_id, origem_outro')
         .gte('data_entrada', dataInicio)
@@ -278,45 +297,27 @@ function AdminDashboard() {
     ])
 
     const vendas = ((vendasPeriodo ?? []) as unknown) as DashboardVenda[]
-    const vendasRecebidas = vendas.filter((venda) => venda.forma_pagamento !== 'crediario')
-    const vendasRecebidasPeriodoAnterior = (((vendasPeriodoAnterior ?? []) as unknown) as DashboardVenda[])
-      .filter((venda) => venda.forma_pagamento !== 'crediario')
-    const parcelasPagas = ((parcelasPagasPeriodo ?? []) as unknown) as DashboardParcelaPaga[]
-    const parcelasPagasAnterior = ((parcelasPagasPeriodoAnterior ?? []) as unknown) as DashboardParcelaPaga[]
-    const entradasCrediario = ((entradasCrediarioPeriodo ?? []) as unknown) as DashboardCrediarioEntrada[]
-    const entradasCrediarioAnterior = ((entradasCrediarioPeriodoAnterior ?? []) as unknown) as DashboardCrediarioEntrada[]
-    const recebimentosPeriodo: DashboardRecebimento[] = [
-      ...vendasRecebidas.map((venda) => ({ valor: venda.total ?? 0, data: venda.data_venda })),
-      ...parcelasPagas.map((parcela) => ({ valor: parcela.valor_pago ?? 0, data: parcela.data_pagamento ?? dataInicio })),
-      ...entradasCrediario.map((crediario) => ({ valor: crediario.entrada ?? 0, data: crediario.created_at })),
-    ]
-    const recebimentosPeriodoAnterior: DashboardRecebimento[] = [
-      ...vendasRecebidasPeriodoAnterior.map((venda) => ({ valor: venda.total ?? 0, data: venda.data_venda })),
-      ...parcelasPagasAnterior.map((parcela) => ({ valor: parcela.valor_pago ?? 0, data: parcela.data_pagamento ?? periodoAnteriorInicio })),
-      ...entradasCrediarioAnterior.map((crediario) => ({ valor: crediario.entrada ?? 0, data: crediario.created_at })),
-    ]
-    const lancamentosPeriodo = ((lancamentos ?? []) as unknown) as DashboardLancamento[]
+    const entradasPeriodoRows = lancamentosPeriodo.filter((l) => l.tipo === 'entrada')
+    const entradasAnteriorRows = lancamentosAnterior.filter((l) => l.tipo === 'entrada')
+    const somar = (rows: DashboardLancamento[]) => rows.reduce((sum, l) => sum + (l.valor ?? 0), 0)
+    const daOrigem = (rows: DashboardLancamento[], origem: OrigemEntrada) =>
+      rows.filter((l) => classificarEntrada(l, parcelasDeServico) === origem)
+
+    const entradasVendas = daOrigem(entradasPeriodoRows, 'venda')
+    const recebimentosPeriodo: DashboardRecebimento[] = entradasVendas
+      .map((l) => ({ valor: l.valor ?? 0, data: l.data_lancamento }))
     const servicosPeriodoRows = ((servicos ?? []) as unknown) as DashboardServico[]
-    const faturamentoPeriodo = recebimentosPeriodo.reduce((sum, recebimento) => sum + recebimento.valor, 0)
-    const faturamentoAnterior = recebimentosPeriodoAnterior.reduce((sum, recebimento) => sum + recebimento.valor, 0)
-    const entradasPeriodo = lancamentosPeriodo
-      .filter((lancamento) => lancamento.tipo === 'entrada')
-      .reduce((sum, lancamento) => sum + (lancamento.valor ?? 0), 0)
-    const saidasPeriodo = lancamentosPeriodo
-      .filter((lancamento) => lancamento.tipo === 'saida')
-      .reduce((sum, lancamento) => sum + (lancamento.valor ?? 0), 0)
-    const saldoCaixa = lancamentosPeriodo.reduce(
-      (sum, lancamento) => lancamento.tipo === 'entrada' ? sum + lancamento.valor : sum - lancamento.valor,
-      0,
-    )
+    const faturamentoPeriodo = somar(entradasVendas)
+    const faturamentoAnterior = somar(daOrigem(entradasAnteriorRows, 'venda'))
+    const servicosRecebidos = somar(daOrigem(entradasPeriodoRows, 'servico'))
+    const outrasEntradasPeriodo = somar(daOrigem(entradasPeriodoRows, 'outra'))
+    const entradasPeriodo = somar(entradasPeriodoRows)
+    const saidasPeriodo = somar(lancamentosPeriodo.filter((l) => l.tipo === 'saida'))
+    const saldoCaixa = entradasPeriodo - saidasPeriodo
     const servicosAtivos = servicosPeriodoRows.filter((servico) => servico.status !== 'cancelado')
-    const servicosRecebidos = servicosAtivos
-      .filter((servico) => servico.pago)
-      .reduce((sum, servico) => sum + (servico.valor ?? 0), 0)
     const servicosCustoPeriodo = servicosAtivos.reduce((sum, servico) => sum + (servico.custo_estimado ?? 0), 0)
     const crediarioAbertoValor = ((crediariosAbertos ?? []) as { saldo: number }[]).reduce((sum, c) => sum + (c.saldo ?? 0), 0)
-    const crediarioRecebidoPeriodo = entradasCrediario.reduce((sum, c) => sum + (c.entrada ?? 0), 0)
-      + parcelasPagas.reduce((sum, p) => sum + (p.valor_pago ?? 0), 0)
+    const crediarioRecebidoPeriodo = somar(entradasPeriodoRows.filter(isRecebimentoCrediario))
     const estoqueRows = (estoqueTodos as VwEstoqueAtual[]) ?? []
     const estoqueAlertaRows = estoqueRows.filter((item) => item.status_estoque !== 'normal')
     const estoqueCriticoRows = estoqueAlertaRows.slice(0, 5)
@@ -354,6 +355,7 @@ function AdminDashboard() {
       faturamentoPeriodo,
       faturamentoAnterior,
       entradasPeriodo,
+      outrasEntradasPeriodo,
       saidasPeriodo,
       saldoCaixa,
       crediarioAberto: (crediariosAbertos ?? []).length,
@@ -451,7 +453,7 @@ function AdminDashboard() {
         <MetricCard
           label="Crediario em Aberto"
           value={formatMoney(state.crediarioAbertoValor)}
-          change={`${state.crediarioAberto} parcela(s)`}
+          change={`${state.crediarioAberto} crediário(s) em aberto`}
           changeType={state.crediarioAbertoValor > 0 ? 'down' : 'neutral'}
         />
       </div>
@@ -470,7 +472,11 @@ function AdminDashboard() {
           <div className="rounded-xl border border-green-100 bg-green-50/50 p-4">
             <p className="text-[11px] uppercase tracking-[1px] text-dark-400 font-semibold">Entradas</p>
             <p className="font-display text-2xl font-semibold text-green-700 mt-2">{formatMoney(state.entradasPeriodo)}</p>
-            <p className="text-xs text-dark-300 mt-1">Lançamentos recebidos</p>
+            <p className="text-xs text-dark-300 mt-1">
+              {state.outrasEntradasPeriodo > 0
+                ? `Igual ao Caixa · inclui ${formatMoney(state.outrasEntradasPeriodo)} de outras entradas`
+                : 'Igual ao Caixa'}
+            </p>
           </div>
           <div className="rounded-xl border border-red-100 bg-red-50/50 p-4">
             <p className="text-[11px] uppercase tracking-[1px] text-dark-400 font-semibold">Despesas</p>
