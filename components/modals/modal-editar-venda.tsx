@@ -10,7 +10,7 @@ import { listarOrigens } from '@/services/origens'
 import { Modal, Button, Select, Input, Spinner } from '@/components/ui'
 import { CurrencyInput } from '@/components/forms/currency-input'
 import { SearchableSelect, type SelectOption } from '@/components/forms/searchable-select'
-import { ModalQuickCliente } from '@/components/modals/modal-quick-cliente'
+import { ModalQuickCliente, type ClienteRapido } from '@/components/modals/modal-quick-cliente'
 import { ModalQuickVendedor } from '@/components/modals/modal-quick-vendedor'
 import { CustosAdicionaisEditor } from '@/components/vendas/custos-adicionais-editor'
 import { ResumoLucroVenda } from '@/components/vendas/resumo-lucro-venda'
@@ -132,6 +132,7 @@ export function ModalEditarVenda({ open, onClose, onSuccess, venda, displayNum }
     control,
     reset,
     setValue,
+    getValues,
     setError,
     clearErrors,
     formState: { errors, isSubmitting },
@@ -259,9 +260,14 @@ export function ModalEditarVenda({ open, onClose, onSuccess, venda, displayNum }
     }
   }, [alert, loadProdutoVariacoes, open, venda, reset])
 
-  function handleQuickClienteSuccess(cliente: { id: string; nome: string; telefone: string | null }) {
+  function handleQuickClienteSuccess(cliente: ClienteRapido) {
     setValue('cliente_id', cliente.id)
     setClienteDisplayValue(cliente.nome)
+    // Origem informada no cadastro do cliente já vale para esta venda/OS, se ainda não escolhida
+    if (cliente.origem_id && !getValues('origem_id')) {
+      setValue('origem_id', cliente.origem_id, { shouldDirty: true })
+      setValue('origem_outro', cliente.origem_outro)
+    }
   }
 
   function handleQuickVendedorSuccess(vendedor: { id: string; nome: string }) {
