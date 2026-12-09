@@ -10,7 +10,6 @@ import {
 } from '@/components/ui'
 import { formatMoney, formatDate, vendaStatusVariant, VENDA_STATUS_LABEL } from '@/utils'
 import { listarMetasMensais } from '@/services/metas'
-import { listarFollowUps } from '@/services/follow-ups'
 import type { Profile, VendaComCliente } from '@/types'
 
 interface Props {
@@ -22,7 +21,7 @@ interface State {
   qtdVendas: number
   ticketMedio: number
   metaMes: number | null
-  followUpsPendentes: number
+  clientesAtendidos: number
   vendasRecentes: VendaComCliente[]
   loading: boolean
 }
@@ -32,7 +31,7 @@ const INITIAL: State = {
   qtdVendas: 0,
   ticketMedio: 0,
   metaMes: null,
-  followUpsPendentes: 0,
+  clientesAtendidos: 0,
   vendasRecentes: [],
   loading: true,
 }
@@ -51,45 +50,45 @@ export function VendedorDashboard({ profile }: Props) {
     const [
       { data: vendasRaw },
       { data: metas },
-      { data: followUps },
       { data: vendasRecentes },
     ] = await Promise.all([
       supabase
         .from('vendas')
-        .select('total, forma_pagamento')
+        .select('total, cliente_id')
         .eq('vendedor_id', profile.id)
-        .neq('status', 'cancelado')
+        .not('status', 'in', '(cancelado,orcamento)')
         .gte('data_venda', dataInicio)
         .lte('data_venda', dataFim),
       listarMetasMensais(mesAtual),
-      listarFollowUps(),
       supabase
         .from('vendas')
         .select('*, cliente:clientes(nome, telefone)')
         .eq('vendedor_id', profile.id)
-        .neq('status', 'cancelado')
+        .not('status', 'in', '(cancelado,orcamento)')
         .gte('data_venda', dataInicio)
         .lte('data_venda', dataFim)
         .order('created_at', { ascending: false })
         .limit(8),
     ])
 
-    const vendas = (vendasRaw ?? []) as { total: number; forma_pagamento: string }[]
-    const vendasRecebidas = vendas.filter((v) => v.forma_pagamento !== 'crediario')
-    const totalVendido = vendasRecebidas.reduce((sum, v) => sum + (v.total ?? 0), 0)
+    // Total cheio de todas as vendas não canceladas (crediário incluído) — mesmo critério
+    // da base de comissão da folha de pagamento.
+    const vendas = (vendasRaw ?? []) as { total: number; cliente_id: string | null }[]
+    const totalVendido = vendas.reduce((sum, v) => sum + (v.total ?? 0), 0)
     const qtdVendas = vendas.length
 
     const metaRow = metas?.find((m) => m.vendedor_id === profile.id)
     const metaMes = metaRow?.valor_meta ?? null
 
-    const followUpsPendentes = (followUps ?? []).filter((f) => f.status === 'pendente').length
+    // Clientes distintos atendidos pelo vendedor no período (venda livre sem cliente não conta)
+    const clientesAtendidos = new Set(vendas.map((v) => v.cliente_id).filter(Boolean)).size
 
     setState({
       totalVendido,
       qtdVendas,
       ticketMedio: qtdVendas > 0 ? totalVendido / qtdVendas : 0,
       metaMes,
-      followUpsPendentes,
+      clientesAtendidos,
       vendasRecentes: (vendasRecentes as VendaComCliente[]) ?? [],
       loading: false,
     })
@@ -188,10 +187,10 @@ export function VendedorDashboard({ profile }: Props) {
           changeType="neutral"
         />
         <MetricCard
-          label="Follow-ups Pendentes"
-          value={String(state.followUpsPendentes)}
-          change={state.followUpsPendentes > 0 ? 'Requerem atenção' : 'Tudo em dia'}
-          changeType={state.followUpsPendentes > 0 ? 'down' : 'up'}
+          label="Clientes Atendidos"
+          value={String(state.clientesAtendidos)}
+          change={state.clientesAtendidos === 1 ? 'cliente no período' : 'clientes no período'}
+          changeType="neutral"
         />
       </div>
 
