@@ -15,6 +15,7 @@ import {
   formatMoney, formatDate, formatDateTime, today, servicoStatusVariant, SERVICO_STATUS_LABEL,
 } from '@/utils'
 import { updateServicoStatus, deleteServico } from '@/services/servicos'
+import { buscarTodasPaginas, buscarNumeracaoSequencial } from '@/services/numeracao'
 import { DrawerDetalheServico } from '@/components/servicos/drawer-detalhe-servico'
 import { CustosAdicionaisTab } from '@/components/servicos/custos-adicionais-tab'
 import type { ServicoComCliente, ServicoStatus } from '@/types'
@@ -50,6 +51,8 @@ export default function ServicosPage() {
   const { profile } = useAuth()
   const escopoVendedor = profile?.role === 'vendedor' ? profile.id : undefined
   const [servicos, setServicos] = useState<ServicoComCliente[]>([])
+  // Numeração sequencial (1..N) sobre todos os serviços — não depende do período nem do limite de 1000 linhas
+  const [displayNumMap, setDisplayNumMap] = useState<Map<string, number>>(new Map())
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [filtroStatus, setFiltroStatus] = useState<ServicoStatus | ''>('')
@@ -67,22 +70,27 @@ export default function ServicosPage() {
 
   const loadServicos = useCallback(async () => {
     setLoading(true)
-    let query = supabase
-      .from('servicos')
-      .select('*, cliente:clientes(nome, telefone), origem:origens_cliente(id, nome), responsavel:profiles!servicos_responsavel_id_fkey(nome)')
-      .gte('data_entrada', dataInicio)
-      .lte('data_entrada', dataFim)
-      .order('created_at', { ascending: false })
-
-    if (escopoVendedor) query = query.eq('responsavel_id', escopoVendedor)
-
-    const { data, error } = await query
+    const [{ data, error }, numeracao] = await Promise.all([
+      buscarTodasPaginas<ServicoComCliente>((de, ate) => {
+        let query = supabase
+          .from('servicos')
+          .select('*, cliente:clientes(nome, telefone), origem:origens_cliente(id, nome), responsavel:profiles!servicos_responsavel_id_fkey(nome)')
+          .gte('data_entrada', dataInicio)
+          .lte('data_entrada', dataFim)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: true })
+        if (escopoVendedor) query = query.eq('responsavel_id', escopoVendedor)
+        return query.range(de, ate)
+      }),
+      buscarNumeracaoSequencial('servicos'),
+    ])
 
     if (error) {
       alert.error('Erro', 'Erro ao carregar serviços.')
     } else {
-      setServicos((data as ServicoComCliente[]) ?? [])
+      setServicos(data ?? [])
     }
+    if (numeracao.data) setDisplayNumMap(numeracao.data)
     setLoading(false)
   }, [dataInicio, dataFim, escopoVendedor])
 
@@ -91,10 +99,6 @@ export default function ServicosPage() {
     return () => window.clearTimeout(timeoutId)
   }, [loadServicos])
 
-  const displayNumMap = useMemo(() => {
-    const sorted = [...servicos].sort((a, b) => a.numero - b.numero)
-    return new Map(sorted.map((s, i) => [s.id, i + 1]))
-  }, [servicos])
 
   const filtered = useMemo(() => {
     return servicos.filter((s) => {

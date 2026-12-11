@@ -16,6 +16,7 @@ import { ModalEditarVenda } from '@/components/modals/modal-editar-venda'
 import { ModalConfirmarExclusaoVenda } from '@/components/modals/modal-confirmar-exclusao-venda'
 import { DrawerDetalheVenda } from '@/components/vendas/drawer-detalhe-venda'
 import { deleteVenda, previewDeleteVenda } from '@/services/vendas'
+import { buscarTodasPaginas, buscarNumeracaoSequencial } from '@/services/numeracao'
 import type { DeleteVendaPreview } from '@/services/vendas'
 import {
   formatMoney, formatDate, formatDateTime, vendaStatusVariant,
@@ -51,6 +52,8 @@ export default function VendasPage() {
   const { profile } = useAuth()
   const escopoVendedor = profile?.role === 'vendedor' ? profile.id : undefined
   const [vendas, setVendas] = useState<VendaRow[]>([])
+  // Numeração sequencial (1..N) sobre todas as vendas — não depende do período nem do limite de 1000 linhas
+  const [displayNumMap, setDisplayNumMap] = useState<Map<string, number>>(new Map())
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [filtroStatus, setFiltroStatus] = useState<VendaStatus | ''>('')
@@ -68,7 +71,7 @@ export default function VendasPage() {
 
   const loadVendas = useCallback(async () => {
     setLoading(true)
-    let query = supabase
+    const montarQuery = () => supabase
       .from('vendas')
       .select(`
         *, tipo, descricao_livre, custo_livre,
@@ -85,16 +88,23 @@ export default function VendasPage() {
       .gte('data_venda', dataInicio)
       .lte('data_venda', dataFim)
       .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
 
-    if (escopoVendedor) query = query.eq('vendedor_id', escopoVendedor)
-
-    const { data, error } = await query
+    const [{ data, error }, numeracao] = await Promise.all([
+      buscarTodasPaginas<VendaRow>((de, ate) => {
+        let query = montarQuery()
+        if (escopoVendedor) query = query.eq('vendedor_id', escopoVendedor)
+        return query.range(de, ate)
+      }),
+      buscarNumeracaoSequencial('vendas'),
+    ])
 
     if (error) {
       alert.error('Erro', 'Erro ao carregar vendas.')
     } else {
-      setVendas((data as VendaRow[]) ?? [])
+      setVendas(data ?? [])
     }
+    if (numeracao.data) setDisplayNumMap(numeracao.data)
     setLoading(false)
   }, [dataInicio, dataFim, escopoVendedor])
 
@@ -103,10 +113,6 @@ export default function VendasPage() {
     return () => window.clearTimeout(timeoutId)
   }, [loadVendas])
 
-  const displayNumMap = useMemo(() => {
-    const sorted = [...vendas].sort((a, b) => a.numero - b.numero)
-    return new Map(sorted.map((v, i) => [v.id, i + 1]))
-  }, [vendas])
 
   const filtered = useMemo(() => {
     return vendas.filter((v) => {
@@ -122,7 +128,7 @@ export default function VendasPage() {
       const matchStatus = !filtroStatus || v.status === filtroStatus
       return matchSearch && matchStatus
     })
-  }, [vendas, search, filtroStatus])
+  }, [vendas, search, filtroStatus, displayNumMap])
 
   const { paginated, page, setPage, totalPages, total, from, to } = usePagination(filtered)
 
