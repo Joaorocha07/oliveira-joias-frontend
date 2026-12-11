@@ -1,19 +1,22 @@
 import type { Metadata } from 'next'
-import { Cormorant_Garamond, DM_Sans } from 'next/font/google'
+import localFont from 'next/font/local'
 import { Providers } from '@/components/providers'
 import { THEME_INIT_SCRIPT } from '@/lib/theme'
 import './globals.css'
 
-const cormorant = Cormorant_Garamond({
-  subsets: ['latin'],
-  weight: ['300', '400', '500', '600'],
+// Fontes hospedadas no próprio projeto (app/fonts, subset latin do Google Fonts, arquivos variáveis).
+// Antes era next/font/google, que baixa as fontes durante o build: quando o download falha, o build
+// do Turbopack quebra ("next/font/google queries have exactly one entry") e o deploy na Vercel falha.
+const cormorant = localFont({
+  src: './fonts/cormorant-garamond-latin.woff2',
+  weight: '300 700',
   variable: '--font-cormorant',
   display: 'swap',
 })
 
-const dmSans = DM_Sans({
-  subsets: ['latin'],
-  weight: ['300', '400', '500'],
+const dmSans = localFont({
+  src: './fonts/dm-sans-latin.woff2',
+  weight: '100 1000',
   variable: '--font-dm-sans',
   display: 'swap',
 })
