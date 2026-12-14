@@ -16,7 +16,7 @@ import { ModalEditarVenda } from '@/components/modals/modal-editar-venda'
 import { ModalConfirmarExclusaoVenda } from '@/components/modals/modal-confirmar-exclusao-venda'
 import { DrawerDetalheVenda } from '@/components/vendas/drawer-detalhe-venda'
 import { deleteVenda, previewDeleteVenda } from '@/services/vendas'
-import { buscarTodasPaginas, buscarNumeracaoSequencial } from '@/services/numeracao'
+import { buscarTodasPaginas } from '@/services/numeracao'
 import type { DeleteVendaPreview } from '@/services/vendas'
 import {
   formatMoney, formatDate, formatDateTime, vendaStatusVariant,
@@ -52,8 +52,6 @@ export default function VendasPage() {
   const { profile } = useAuth()
   const escopoVendedor = profile?.role === 'vendedor' ? profile.id : undefined
   const [vendas, setVendas] = useState<VendaRow[]>([])
-  // Numeração sequencial (1..N) sobre todas as vendas — não depende do período nem do limite de 1000 linhas
-  const [displayNumMap, setDisplayNumMap] = useState<Map<string, number>>(new Map())
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [filtroStatus, setFiltroStatus] = useState<VendaStatus | ''>('')
@@ -90,21 +88,17 @@ export default function VendasPage() {
       .order('created_at', { ascending: false })
       .order('id', { ascending: true })
 
-    const [{ data, error }, numeracao] = await Promise.all([
-      buscarTodasPaginas<VendaRow>((de, ate) => {
-        let query = montarQuery()
-        if (escopoVendedor) query = query.eq('vendedor_id', escopoVendedor)
-        return query.range(de, ate)
-      }),
-      buscarNumeracaoSequencial('vendas'),
-    ])
+    const { data, error } = await buscarTodasPaginas<VendaRow>((de, ate) => {
+      let query = montarQuery()
+      if (escopoVendedor) query = query.eq('vendedor_id', escopoVendedor)
+      return query.range(de, ate)
+    })
 
     if (error) {
       alert.error('Erro', 'Erro ao carregar vendas.')
     } else {
       setVendas(data ?? [])
     }
-    if (numeracao.data) setDisplayNumMap(numeracao.data)
     setLoading(false)
   }, [dataInicio, dataFim, escopoVendedor])
 
@@ -113,6 +107,13 @@ export default function VendasPage() {
     return () => window.clearTimeout(timeoutId)
   }, [loadVendas])
 
+  // Contador do período selecionado: 1..N por ordem de criação, só entre os registros carregados.
+  // Em "Tudo" o período cobre tudo, então o contador mostra o total geral. A busca pagina além do
+  // limite de 1000 linhas do Supabase (buscarTodasPaginas), senão o contador ficava preso em 1000.
+  const displayNumMap = useMemo(() => {
+    const sorted = [...vendas].sort((a, b) => a.numero - b.numero)
+    return new Map(sorted.map((v, i) => [v.id, i + 1]))
+  }, [vendas])
 
   const filtered = useMemo(() => {
     return vendas.filter((v) => {

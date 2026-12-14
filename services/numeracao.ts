@@ -21,17 +21,3 @@ export async function buscarTodasPaginas<T>(
   return { data: todas, error: null }
 }
 
-/**
- * Numeração de exibição sequencial e sem lacunas (1..N) por ordem de `numero`, calculada sobre
- * a tabela inteira — não sobre a lista filtrada da tela. Assim o número de cada registro não
- * muda conforme o período selecionado nem quando a tabela passa de 1000 linhas.
- */
-export async function buscarNumeracaoSequencial(
-  tabela: 'vendas' | 'servicos',
-): Promise<{ data: Map<string, number> | null; error: string | null }> {
-  const { data, error } = await buscarTodasPaginas<{ id: string; numero: number }>((de, ate) =>
-    supabase.from(tabela).select('id, numero').order('numero', { ascending: true }).range(de, ate),
-  )
-  if (error || !data) return { data: null, error: error ?? 'Erro ao carregar numeração.' }
-  return { data: new Map(data.map((r, i) => [r.id, i + 1])), error: null }
-}
